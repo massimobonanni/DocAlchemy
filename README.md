@@ -24,3 +24,10 @@ dotnet build DocAlchemy.slnx
 dotnet test DocAlchemy.slnx
 dotnet run --project src/DocAlchemy.Web
 ```
+
+## Deployment tooling
+
+See the [infrastructure README](infra/README.md#shared-azd--azure-cli-bootstrap)
+for the single Web service's AZD packaging and the shared, idempotent
+Content Understanding defaults bootstrap used by both AZD and Azure CLI.
+Cloud provisioning and deployment require the later plan steps' authorization.

@@ -306,7 +306,7 @@ All steps are initially `pending`; plan preparation does not count as implementa
 | 12 / `step-12-infra-base` | Naming, resource group, monitoring, and storage IaC | 04 | Bicep resource composition | done |
 | 13 / `step-13-infra-foundry` | Foundry models and Key Vault IaC | 01, 12 | Model deployment contracts; secret handling | done |
 | 14 / `step-14-infra-web` | App Service configuration and scoped role assignments | 04, 12, 13 | Dependency graphs; identity and runtime configuration | done |
-| 15 / `step-15-azd` | AZD service wiring and model-default bootstrap | 14 | Deployment lifecycle; idempotent scripting | pending |
+| 15 / `step-15-azd` | AZD service wiring and model-default bootstrap | 14 | Deployment lifecycle; idempotent scripting | done |
 | 16 / `step-16-docs` | Complete English project and deployment documentation | 09, 11, 15 | Technical writing grounded in implemented code | pending |
 | 17 / `step-17-local-checks` | Integrated local tests, browser checks, and packaging | 16 | Systematic verification and debugging | pending |
 | 18 / `step-18-preflight` | Read-only Azure readiness report and deployment proposal | 17 | Azure availability, quota, and scope assessment | pending |
@@ -1157,4 +1157,35 @@ Checks not executed:
   - No Azure login, subscription/resource lookup, runtime-list query, role lookup/assignment, deployment, or live authorization test.
 Open issues: No blocker for the local step 14 acceptance criteria. Confirm target-region .NET 10/App Service SKU availability, role definitions, operator role-assignment authorization, Key Vault reference resolution, and live managed-identity calls during the approved preflight/deployment steps. The bootstrap principal is intentionally unspecified; step 15 must supply one or confirm an existing Cognitive Services User assignment.
 Handoff: Step 15 may consume the `WEB_APP_*` outputs and `azd-service-name: web` tag to wire the single Web service. It must use the optional bootstrap principal or an existing Cognitive Services User assignment when configuring model defaults, and keep the API key in the versionless Key Vault reference only if key mode is explicitly selected. No resource was deployed; stop for manual selection of the next step.
+```
+
+### Step 15 / `step-15-azd`
+
+```text
+Step: 15 / step-15-azd
+Status: done
+Development model: not recorded
+Prerequisites checked: Step 14 is done; reviewed its handoff, sections 8-9 and step 15, existing Foundry model/account outputs, Web tag/settings, scoped bootstrap role, parameter file, and repository C# and AZD instructions.
+Files changed: azure.yaml, scripts/azd/configure-content-understanding.ps1, scripts/azd/credential/BootstrapCredential.csproj, scripts/azd/credential/Program.cs, tests/scripts/ConfigureContentUnderstanding.Tests.ps1, infra/main.parameters.json, infra/README.md, README.md, plan.md.
+Contracts/decisions:
+  - Root azure.yaml declares only web, language csharp, host appservice, src/DocAlchemy.Web, Bicep infra/main, and resourceName from WEB_APP_NAME; the existing azd-service-name: web tag remains aligned.
+  - A noninteractive, fail-blocking PowerShell postprovision hook consumes the existing account/endpoint and completion/embedding deployment-name/version outputs. BOOTSTRAP_PRINCIPAL_ID maps to the existing optional Bicep parameter with an empty default; no new roles or resources were added.
+  - A small .NET 10 console helper is required to use pinned Azure.Identity 1.21.0 DefaultAzureCredential portably without loading SDK assemblies into PowerShell. It constrains the credential to the AZD operator by default or the explicitly selected Azure CLI operator, excludes interactive browser authentication, restricts token scopes, and never logs/persists tokens or keys.
+  - Bootstrap requires the matching succeeded AIServices ARM account and two succeeded OpenAI deployments with exact model names/emitted versions and positive capacities before defaults mutation.
+  - GET/PATCH/GET uses the GA 2025-11-01 defaults API and application/merge-patch+json. Manages gpt-5.2, text-embedding-3-large, prebuilt-analyzer-completion, prebuilt-analyzer-completion-mini, and prebuilt-analyzer-embedding. Matching defaults skip PATCH; changes PATCH only mismatching managed keys, preserving unrelated mappings.
+  - HTTP 403 retries are bounded to six attempts with ten-second delays by default; token acquisition and HTTP requests have 60-second timeouts. Other HTTP/network errors fail explicitly. PATCH or verification failure reports possible partial state and NOT ready; reruns reconcile. No role grants, model deployment, or paid analysis occur in the script.
+  - Documented equivalent AZD and raw Azure CLI provisioning/bootstrap/ZIP deployment contracts, operator roles/logins, the shared Windows Azure CLI executable path, PowerShell 7.4+ and .NET 10 SDK prerequisites, public-Azure endpoint restriction, and no readiness claims for untested platforms or live inference.
+Checks executed:
+  - PowerShell 7.6.10 mocked script tests passed: successful mapping/readback, already-configured no mutation, minimal PATCH/unrelated-key preservation, unready/failed deployment, version mismatch, account/endpoint mismatch, bounded 403 propagation/exhaustion, immediate 401, unsuccessful readback, PATCH 500, lost PATCH response, invalid endpoint, and missing configuration. All identity/HTTP calls were mocked.
+  - PowerShell parser: no syntax errors; actual pwsh entry point with missing configuration exited nonzero before credentials/HTTP.
+  - dotnet build scripts/azd/credential/BootstrapCredential.csproj --configuration Release: succeeded, 0 warnings/errors. Invalid helper credential/scope arguments exited 1 without authenticating.
+  - Official portable AZD 1.40.0 downloaded into session storage because azd was absent from PATH; no shared machine installation changed.
+  - azd package web -e step15-local --no-prompt --output-path <session-package.zip>: succeeded using a temporary ignored local-only environment containing just AZURE_ENV_NAME; no provisioning hooks ran and no Azure target/login was required.
+  - Inspected the generated ZIP: 57 entries including Web assembly/runtime configuration, ContentUnderstanding/Storage assemblies, and static assets; no bootstrap helper, scripts, or environment files.
+  - git diff --check passed. Temporary local packaging environment and validation download/package files were cleaned up.
+Checks not executed:
+  - No live bootstrap or hook run, Azure login/resource lookup, role changes, what-if, azd up/provision/deploy, Azure CLI provisioning/deployment, or paid analysis.
+  - Live operator permissions, regional deployment availability/quota, analyzer supportedModels, inference readiness, and defaults behavior remain later authorized checks. Linux/macOS execution was not tested. AZD labels package Beta; the defaults API is GA.
+Open issues: None for step 15 local acceptance. The live bootstrap principal must still be selected or its existing Cognitive Services User assignment confirmed in the approved environment; local success is not cloud readiness.
+Handoff: Step 15 is complete. Step 16 may document the implemented contracts without changing them. Steps 18-19 must confirm target/operator, account read permission and scoped defaults role, then explicitly authorize provisioning and bootstrap. Use the same script and actual Bicep outputs for either provisioning path; never deploy after partial bootstrap. Stop here; no subsequent step, commit, push, or cloud operation was started.
 ```

@@ -3,8 +3,10 @@
 The subscription-scope Bicep entry point creates a resource group containing
 monitoring, private results storage, a Foundry `AIServices` account with
 Content Understanding model deployments, an RBAC-enabled Key Vault, and a
-Linux App Service Web App with scoped access assignments. AZD service wiring
-and the Content Understanding defaults bootstrap are step 15. No Azure
+Linux App Service Web App with scoped access assignments. The root
+[`azure.yaml`](../azure.yaml) wires the single `web` C# service to
+`src/DocAlchemy.Web`, the Bicep entry point, `WEB_APP_NAME`, and the
+`azd-service-name: web` resource tag. No Azure
 resource or live access has been validated.
 
 ## Entry point and naming
@@ -32,7 +34,8 @@ application's startup options validation enforces that the value is finite and
 within `[0, 1]`.
 
 `main.parameters.json` maps `AZURE_ENV_NAME` and `AZURE_LOCATION` to the
-required parameters. The container uses its Bicep default; the parameter can
+required parameters and optional `BOOTSTRAP_PRINCIPAL_ID` (default empty) to
+`bootstrapPrincipalId`. The container uses its Bicep default; the parameter can
 be overridden by an ARM deployment parameter when the deployment is
 authorized. The Bicep length decorators do not check the full container naming
 rules; Azure rejects an invalid name.
@@ -76,8 +79,8 @@ The storage module creates a Standard_LRS StorageV2 account, requires HTTPS
 and TLS 1.2 or newer, disables anonymous Blob access at account level, and
 sets container access to `None`. It permits shared-key authorization only to
 preserve the explicitly supported `AccountKey` mode; no account key is
-returned. Managed identity is the application default, but a later step must
-assign `Storage Blob Data Contributor` at the results-container scope.
+returned. Managed identity is the application default; the access module
+assigns `Storage Blob Data Contributor` at the results-container scope.
 Private means no anonymous Blob access, **not** a private endpoint or a
 network-isolated account. Public network access remains enabled for this demo.
 
@@ -86,7 +89,7 @@ local key authentication enabled, a custom subdomain, and two pinned OpenAI
 format deployments: GPT-5.2 version `2025-12-11` and
 `text-embedding-3-large` version `1`. Deployment names, model versions, SKU
 names, capacities, the account SKU, and the Foundry region are Bicep parameters.
-The defaults bootstrap (step 15) must map the model/alias contract from step 01
+The defaults bootstrap maps the model/alias contract from step 01
 to the emitted deployment names. Model support in Content Understanding is not
 proof that a specific deployment is available in the selected region.
 
@@ -195,7 +198,131 @@ With the Bicep CLI installed, compile and lint without connecting to Azure:
 ```powershell
 az bicep build --file .\infra\main.bicep --outfile <temporary-file>
 az bicep lint --file .\infra\main.bicep
+pwsh -NoProfile -File .\tests\scripts\ConfigureContentUnderstanding.Tests.ps1
+dotnet build .\scripts\azd\credential\BootstrapCredential.csproj -c Release
+azd package web -e <local-environment> --no-prompt --output-path <local-package.zip>
 ```
+
+Packaging publishes the Web project; it does not run the `postprovision`
+hook, provision resources, deploy code, or establish live readiness.
+
+## Shared AZD / Azure CLI bootstrap
+
+Prerequisites: PowerShell Core 7.4+ (`pwsh`), .NET 10 SDK, package restore
+access, and the chosen operator CLI installed and authenticated. The same
+PowerShell script runs on Windows, Linux, and macOS; no platform wrapper is
+needed. Local execution was verified on Windows only. The small
+[`BootstrapCredential`](../scripts/azd/credential/Program.cs) console helper
+uses pinned Azure.Identity 1.21.0 so PowerShell need not load .NET 10 SDK
+assemblies into its own runtime. It builds once per script process.
+On the shared Windows host, the existing Azure CLI executable is
+`C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin\az.cmd`; make its `wbin`
+directory available on the current process's `PATH` for `AzureCliCredential`.
+Do not replace the shared CLI installation or change machine-wide settings.
+The AZD and Azure CLI paths use their respective operator logins, not
+interchangeable authentication caches.
+
+[`configure-content-understanding.ps1`](../scripts/azd/configure-content-understanding.ps1)
+uses `DefaultAzureCredential`, constrained to `AzureDeveloperCliCredential`
+by default (the AZD operator login), or explicitly `AzureCliCredential`
+for the Azure CLI operator. It never falls back to the Web App identity or
+an API key. No token, key, or full HTTP response is logged or persisted.
+Do not run the helper directly to display a token.
+
+The operator needs account/deployment **control-plane read** access, and
+`Cognitive Services User` at the Foundry account for defaults read/update.
+Provisioning, role assignment, and Key Vault secret-write permissions remain
+separate. Supply the operator's Entra **object ID**, not application/client ID,
+as `BOOTSTRAP_PRINCIPAL_ID` before authorized AZD provisioning to request the
+existing Bicep-scoped assignment. Leave it unset only when the operator already
+has that role. The script does not grant roles or create model deployments.
+
+The script verifies the ARM account is `AIServices`, succeeded, and matches
+the supplied endpoint, then verifies both deployment states, OpenAI model
+names, emitted versions, and positive capacities before reading defaults.
+It manages these five mappings:
+
+| Default key | Deployment output |
+| --- | --- |
+| `gpt-5.2` | `COMPLETION_DEPLOYMENT_NAME` |
+| `prebuilt-analyzer-completion` | `COMPLETION_DEPLOYMENT_NAME` |
+| `prebuilt-analyzer-completion-mini` | `COMPLETION_DEPLOYMENT_NAME` |
+| `text-embedding-3-large` | `EMBEDDING_DEPLOYMENT_NAME` |
+| `prebuilt-analyzer-embedding` | `EMBEDDING_DEPLOYMENT_NAME` |
+
+It GETs the GA defaults API, skips mutation when all managed mappings match,
+otherwise PATCHes **only changed keys** using `application/merge-patch+json`,
+preserving unrelated mappings, then GETs again to verify every managed key.
+Existing conflicting managed mappings are intentionally reconciled. HTTP 403
+is retried at most six attempts, ten seconds apart, for role propagation;
+each HTTP request and token acquisition has a 60-second timeout. Other
+errors fail immediately. A PATCH/verification failure explicitly reports
+possible partial changes and **NOT ready**; rerunning reconciles rather than
+blindly assuming success. Do not run concurrent defaults writers.
+
+This verifies configuration, not paid analysis, model inference availability,
+quota, or each analyzer's `supportedModels`; those live compatibility and
+readiness checks remain the separately authorized later steps. Only public
+Azure Foundry account endpoints are supported; sovereign clouds are not
+configured by this infrastructure.
+
+### AZD path (documentation only; requires later authorization)
+
+```powershell
+azd auth login
+azd env new <environment>
+azd env set AZURE_LOCATION <approved-region> -e <environment>
+azd env set BOOTSTRAP_PRINCIPAL_ID <operator-object-id> -e <environment>
+azd provision -e <environment> --no-prompt
+# postprovision automatically runs the shared script with Bicep outputs.
+# Only after successful bootstrap:
+azd deploy web -e <environment> --no-prompt
+```
+
+The hook is noninteractive and blocking on failure on all supported hosts.
+It consumes `CONTENT_UNDERSTANDING_ACCOUNT_ID`, `CONTENT_UNDERSTANDING_ENDPOINT`,
+`COMPLETION_DEPLOYMENT_NAME`, `COMPLETION_MODEL_VERSION`,
+`EMBEDDING_DEPLOYMENT_NAME`, and `EMBEDDING_MODEL_VERSION` from provisioning
+outputs. For an explicitly authorized rerun, use
+`azd hooks run postprovision -e <environment>` with current environment outputs;
+do not run that hook as a local-only check.
+
+### Azure CLI path (documentation only; requires later authorization)
+
+Use the **same** subscription-scope template and actual returned nonsecret
+outputs; do not hardcode deployment names when overriding Bicep parameters.
+The AZD substitution parameter file is not a raw Azure CLI parameter file.
+
+```powershell
+az login
+az account set --subscription <approved-subscription>
+$deployment = az deployment sub create --name <deployment-name> `
+    --location <approved-region> --template-file .\infra\main.bicep `
+    --parameters environmentName=<environment> location=<approved-region> `
+    bootstrapPrincipalId=<operator-object-id> --output json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Provisioning failed; do not bootstrap or deploy.' }
+$outputs = $deployment.properties.outputs
+pwsh -NoProfile -File .\scripts\azd\configure-content-understanding.ps1 `
+    -Credential AzureCliCredential `
+    -AccountId $outputs.CONTENT_UNDERSTANDING_ACCOUNT_ID.value `
+    -Endpoint $outputs.CONTENT_UNDERSTANDING_ENDPOINT.value `
+    -CompletionDeploymentName $outputs.COMPLETION_DEPLOYMENT_NAME.value `
+    -CompletionModelVersion $outputs.COMPLETION_MODEL_VERSION.value `
+    -EmbeddingDeploymentName $outputs.EMBEDDING_DEPLOYMENT_NAME.value `
+    -EmbeddingModelVersion $outputs.EMBEDDING_MODEL_VERSION.value
+if ($LASTEXITCODE -ne 0) { throw 'Bootstrap failed; do not deploy the Web app.' }
+# Deploy the same locally packaged ZIP only after successful bootstrap:
+az webapp deploy --resource-group $outputs.AZURE_RESOURCE_GROUP_NAME.value `
+    --name $outputs.WEB_APP_NAME.value --src-path <local-package.zip> --type zip
+if ($LASTEXITCODE -ne 0) { throw 'Web deployment failed.' }
+```
+
+Neither provisioning path is considered ready on a partial bootstrap. These
+commands have **not** been executed as part of local step 15 validation.
+Costs and deletion remain subject to the later approved environment scope.
+The defaults API is GA `2025-11-01`; AZD 1.40 labels `azd package` Beta.
+Sources: [defaults API](https://learn.microsoft.com/en-us/rest/api/contentunderstanding/content-analyzers/update-defaults?view=rest-contentunderstanding-2025-11-01)
+and [model/alias mappings](https://learn.microsoft.com/en-us/azure/ai-services/content-understanding/concepts/models-deployments).
 
 Compilation validates the local template, not region availability, resource
 names' global availability, model/version/SKU support, quota/capacity,
