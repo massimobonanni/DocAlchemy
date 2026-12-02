@@ -271,6 +271,7 @@ configured by this infrastructure.
 ```powershell
 azd auth login
 azd env new <environment>
+azd env set AZURE_SUBSCRIPTION_ID <approved-subscription> -e <environment>
 azd env set AZURE_LOCATION <approved-region> -e <environment>
 azd env set BOOTSTRAP_PRINCIPAL_ID <operator-object-id> -e <environment>
 azd provision -e <environment> --no-prompt
@@ -294,6 +295,7 @@ outputs; do not hardcode deployment names when overriding Bicep parameters.
 The AZD substitution parameter file is not a raw Azure CLI parameter file.
 
 ```powershell
+azd package web -e <environment> --no-prompt --output-path <local-package.zip>
 az login
 az account set --subscription <approved-subscription>
 $deployment = az deployment sub create --name <deployment-name> `
@@ -335,3 +337,38 @@ deployment step. Cloud preflight
 and provisioning require later plan steps and explicit authorization. Foundry
 model tokens, Content Understanding use, Log Analytics, Application Insights,
 Key Vault, and Storage can incur charges once deployed.
+
+## Troubleshooting, cost, and cleanup
+
+### Troubleshooting
+
+- **AZD cannot discover or package `web`:** confirm the repository-root `azure.yaml`, `src/DocAlchemy.Web` path, Bicep entry point, `azd-service-name: web` tag, and `WEB_APP_NAME` output contract. `azd package` is local packaging only; it does not run the defaults hook or prove Azure readiness.
+- **Provisioning fails:** verify the explicitly selected subscription, tenant, approved regions, resource-provider registration, global name availability, model/version/SKU support, quota, and the operator's control-plane/role-assignment permissions. A successful local Bicep compile does not check these.
+- **Defaults bootstrap fails before mutation:** check the account ARM ID and endpoint, account kind/state, exact model deployment names/versions/states, positive capacities, selected operator identity, and its control-plane read plus account-scoped `Cognitive Services User` access. A bounded HTTP 403 retry only accommodates role propagation; exhaustion is a failure, not readiness.
+- **Defaults bootstrap reports possible partial changes or `NOT ready`:** do not deploy the Web App. Inspect the approved resource and current deployment outputs, confirm there is no concurrent defaults writer, then rerun the same idempotent script to reconcile and verify the managed keys. It preserves unrelated mappings but may update the five managed defaults.
+- **Web App cannot start or reach services:** verify every required app setting and HTTPS endpoint, app/API-key mode alignment, the Key Vault reference resolution if API-key mode is selected, the managed identity's scoped data-plane roles, and storage-container existence. A successful settings bind or client construction does not prove access.
+- **Interactive Server circuit disconnects:** confirm WebSockets are enabled, session affinity remains enabled, and the plan supports Always On. The composition is single-instance and has no Azure SignalR. Results not yet saved are in-memory only and are lost with the circuit.
+- **Analysis or storage request fails:** distinguish submission from polling and persistence errors. Never automatically resubmit after an uncertain analysis submission. For storage, verify the existing private container and container-scoped `Storage Blob Data Contributor` role; the application does not create containers or change access policies.
+- **Unexpected bill or throttling:** check model deployment capacity/usage, Content Understanding analysis traffic, and monitoring/storage usage. The anonymous UI has no application-level request authorization or rate limit.
+
+### Cost-bearing resources and access risk
+
+No cost estimate is asserted. Once provisioned, the App Service plan, Foundry model deployments and tokens, Content Understanding analysis operations, Blob capacity/transactions/egress, Log Analytics ingestion/retention, Application Insights telemetry, and Key Vault operations can incur charges. Validate current regional pricing, quotas, and budget controls for the approved subscription before provisioning.
+
+The Web App has no built-in authentication or authorization. If reachable, anonymous users can manage analyzers and invoke billable service operations. Apply an approved external access restriction before exposing it beyond a controlled demo. The results container disables anonymous Blob access, but public network access remains enabled; there is no private endpoint or network isolation in this composition. Do not treat a private container as private networking.
+
+### Scoped cleanup
+
+Cleanup is destructive and must be explicitly authorized for the exact demo environment. First confirm the environment name, subscription, and the exact `AZURE_RESOURCE_GROUP_NAME` output; inspect that group and its contents, verify ownership, and export any result data that must be retained. Do not target a subscription, shared resource group, or resources outside this deployment.
+
+After approval, delete only the resource group created by this Bicep deployment:
+
+```powershell
+az account set --subscription <approved-subscription>
+az group show --name <exact-AZURE_RESOURCE_GROUP_NAME>
+# After reviewing the exact group and receiving cleanup authorization:
+az group delete --name <exact-AZURE_RESOURCE_GROUP_NAME> --yes
+az group exists --name <exact-AZURE_RESOURCE_GROUP_NAME>
+```
+
+Verify the final `az group exists` result is `false`; do not infer deletion solely from command submission. Deleting the group removes its App Service, model deployments, storage and results, monitoring, and Key Vault resources. The Key Vault has soft-delete and purge-protection settings, so a deleted vault/secret may remain recoverable; do not disable safeguards or purge outside the approved retention policy. No cleanup command has been run.

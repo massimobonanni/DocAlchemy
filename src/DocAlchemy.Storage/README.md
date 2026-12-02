@@ -1,9 +1,34 @@
 # DocAlchemy.Storage
 
-The Azure Blob Storage adapter project. It references `DocAlchemy.Core` and owns the validated Blob client registration.
+The Azure Blob Storage adapter for `IAnalysisResultStore`. It references `DocAlchemy.Core` and owns the validated Blob client registration.
 
-`AddDocAlchemyStorage` binds and validates the `Storage` settings and registers a singleton `BlobServiceClient`. `ManagedIdentity` uses `DefaultAzureCredential`; `AccountKey` uses the configured account name and key directly. The selected mode never falls back to the other credential type.
+## Components and behavior
 
-The client uses bounded exponential SDK retries and disables request/response content logging. Client construction does not contact Azure.
+- `StorageServiceCollectionExtensions.AddDocAlchemyStorage` binds and validates storage settings and registers a singleton `BlobServiceClient` and `IAnalysisResultStore`.
+- `BlobAnalysisResultStore` serializes the immutable Core snapshot with `AnalysisJson`, uploads UTF-8 JSON with `application/json`, and names each blob `<analysis-id>.json`.
+- Uploads use conditional creation. If a retry finds an existing blob with the same analysis ID, the stored bytes are compared with the requested payload. Matching content succeeds (including a lost prior response); conflicting content fails explicitly.
+- `AnalysisStorageReference` contains only the opaque blob name; it is not a URL or SAS token.
 
-`IAnalysisResultStore` saves the immutable Core snapshot as UTF-8 JSON with the `application/json` content type. Each result uses its stable analysis ID as a `.json` blob name and conditional creation; a retry that finds the blob verifies byte-for-byte equality, which also handles a prior successful upload whose response was lost. A conflicting payload for the same ID fails explicitly. The configured results container must already exist and be private; this adapter does not create containers or modify access policies. Its returned reference is only the blob name, never a URL or SAS token. Authorization, missing-container, and other storage errors propagate as Azure request failures for the caller to distinguish from analysis errors.
+The configured results container must already exist and must not allow anonymous access. The adapter does not create containers or change access policies. Authorization, missing-container, and other storage errors propagate to the caller.
+
+## Configuration and credentials
+
+| Setting | Contract |
+| --- | --- |
+| `Storage:BlobServiceEndpoint` | Required absolute HTTPS Blob service endpoint. |
+| `Storage:ContainerName` | Required valid lowercase container name; container already exists. |
+| `Storage:AuthenticationMode` | `ManagedIdentity` (default) or `AccountKey`. |
+| `Storage:AccountName` | Required only in `AccountKey` mode. |
+| `Storage:AccountKey` | Required only in `AccountKey` mode; valid base64 key. |
+
+`ManagedIdentity` uses `DefaultAzureCredential`; assign `Storage Blob Data Contributor` at the results-container scope in Azure. `AccountKey` uses only the supplied account name and key. Credentials are not fallback alternatives. The Bicep deployment uses managed identity for the Web App; account-key mode is available for explicitly configured local use. Client construction does not contact Azure. SDK retries are bounded and request/response content logging is disabled.
+
+## Tests
+
+The in-process HTTP-handler tests make no Azure requests:
+
+```powershell
+dotnet test tests\DocAlchemy.Storage.Tests\DocAlchemy.Storage.Tests.csproj
+```
+
+`BlobAnalysisResultStoreTests` checks full-snapshot JSON, private-container request semantics, idempotent saves, lost upload responses, retries, surfaced storage failures, and conflicting payloads for a reused ID.

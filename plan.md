@@ -307,7 +307,7 @@ All steps are initially `pending`; plan preparation does not count as implementa
 | 13 / `step-13-infra-foundry` | Foundry models and Key Vault IaC | 01, 12 | Model deployment contracts; secret handling | done |
 | 14 / `step-14-infra-web` | App Service configuration and scoped role assignments | 04, 12, 13 | Dependency graphs; identity and runtime configuration | done |
 | 15 / `step-15-azd` | AZD service wiring and model-default bootstrap | 14 | Deployment lifecycle; idempotent scripting | done |
-| 16 / `step-16-docs` | Complete English project and deployment documentation | 09, 11, 15 | Technical writing grounded in implemented code | pending |
+| 16 / `step-16-docs` | Complete English project and deployment documentation | 09, 11, 15 | Technical writing grounded in implemented code | done |
 | 17 / `step-17-local-checks` | Integrated local tests, browser checks, and packaging | 16 | Systematic verification and debugging | pending |
 | 18 / `step-18-preflight` | Read-only Azure readiness report and deployment proposal | 17 | Azure availability, quota, and scope assessment | pending |
 | 19 / `step-19-deploy` | Explicitly approved provisioned and deployed environment | 18 | Controlled deployment and operational recovery | pending |
@@ -1188,4 +1188,26 @@ Checks not executed:
   - Live operator permissions, regional deployment availability/quota, analyzer supportedModels, inference readiness, and defaults behavior remain later authorized checks. Linux/macOS execution was not tested. AZD labels package Beta; the defaults API is GA.
 Open issues: None for step 15 local acceptance. The live bootstrap principal must still be selected or its existing Cognitive Services User assignment confirmed in the approved environment; local success is not cloud readiness.
 Handoff: Step 15 is complete. Step 16 may document the implemented contracts without changing them. Steps 18-19 must confirm target/operator, account read permission and scoped defaults role, then explicitly authorize provisioning and bootstrap. Use the same script and actual Bicep outputs for either provisioning path; never deploy after partial bootstrap. Stop here; no subsequent step, commit, push, or cloud operation was started.
+```
+
+### Step 16 / `step-16-docs`
+
+```text
+Step: 16 / step-16-docs
+Status: done
+Development model: not recorded
+Prerequisites checked: Steps 09, 11, and 15 are done; reviewed their completion records, the current Web/Core/adapter implementations and settings, azure.yaml, Bicep modules/parameters/outputs, the defaults bootstrap script, and sections 8-11 and 13-14.
+Files changed: README.md, infra/README.md, src/DocAlchemy.Core/README.md, src/DocAlchemy.ContentUnderstanding/README.md, src/DocAlchemy.Storage/README.md, src/DocAlchemy.Web/README.md, tests/DocAlchemy.Core.Tests/README.md, tests/DocAlchemy.ContentUnderstanding.Tests/README.md, tests/DocAlchemy.Storage.Tests/README.md, tests/DocAlchemy.Web.Tests/README.md, plan.md.
+Contracts/decisions:
+  - Replaced the root scaffold-era description with the implemented architecture, local prerequisites/run commands, config and credential modes, analyzer/input/result contracts, monitoring boundaries, anonymous-access risk, and links to both provisioning paths.
+  - Reconciled all four production-project and all four test-project English READMEs against the existing contracts, adapters, UI and tests; included concise Mermaid diagrams where they clarify relationships.
+  - Extended the infrastructure guide with explicit subscription selection for AZD, local ZIP packaging for the Azure CLI path, troubleshooting, cost-bearing resources, anonymous-access/network limitations, and verified single-resource-group cleanup guidance.
+  - Documentation describes both AZD and Azure CLI provisioning/bootstrap/application-deployment paths as documentation only. No sample analyzer/document deliverables, credential values, or deployment-success claims were introduced.
+Checks executed:
+  - `git diff --check` passed.
+  - Manually reconciled documented settings, input extensions/MIME mappings, operation/retry behavior, result semantics, Bicep outputs/roles, hook inputs, provisioning order, and cleanup scope against implementation and infrastructure.
+Checks not executed:
+  - No application build, test suite, Bicep/AZD validation, browser check, Azure login/resource lookup, what-if, provisioning, bootstrap, deployment, or paid analysis was run. This step changed documentation only; local solution validation remains step 17 and cloud readiness remains pending.
+Open issues: None for the documentation completion gate. Target-region/model availability, quota, live operator permissions, and deployment readiness remain unverified.
+Handoff: Step 16 is complete. Step 17 may run local acceptance checks. The user must start the next step manually; no subsequent step, commit, push, or cloud operation was started.
 ```
