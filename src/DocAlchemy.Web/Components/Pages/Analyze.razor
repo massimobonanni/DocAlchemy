@@ -317,6 +317,7 @@
         isSaving = true;
         storageStatusKind = StatusMessageKind.Loading;
         storageStatusMessage = "Saving analysis results.";
+        StateHasChanged();
         try
         {
             await ResultStore.SaveAsync(snapshot, lifetimeCancellation.Token);

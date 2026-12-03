@@ -51,6 +51,104 @@ public sealed class AnalysisWorkflowTests : BunitContext
     }
 
     [Fact]
+    public void ShowsDocumentAnalyzerLoadingEmptyAndFailureStates()
+    {
+        var analyzers = new FakeAnalyzerService
+        {
+            ListCompletion = new TaskCompletionSource<ImmutableArray<AnalyzerMetadata>>(
+                TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        RegisterServices(analyzers, new FakeDocumentAnalysisService(), new FakeAnalysisResultStore());
+
+        var page = Render<Analyze>();
+        Assert.Contains("Loading document analyzers.", page.Markup, StringComparison.Ordinal);
+
+        analyzers.ListCompletion.SetResult(ImmutableArray<AnalyzerMetadata>.Empty);
+        page.WaitForAssertion(() =>
+            Assert.Contains("No document-compatible analyzers are available.", page.Markup, StringComparison.Ordinal));
+
+        analyzers.ListException = new InvalidOperationException("list unavailable");
+        page.Find("#refresh-document-analyzers").Click();
+
+        Assert.Contains("Could not load document analyzers: list unavailable", page.Markup, StringComparison.Ordinal);
+        Assert.DoesNotContain("No document-compatible analyzers are available.", page.Markup, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ShowsAnalysisAndSavingProgressBeforeSuccess()
+    {
+        var analysisCompletion = new TaskCompletionSource<AnalysisResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var saveCompletion = new TaskCompletionSource<AnalysisStorageReference>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var analysis = new FakeDocumentAnalysisService { AnalysisCompletion = analysisCompletion };
+        var store = new FakeAnalysisResultStore { SaveCompletion = saveCompletion };
+        RegisterServices(
+            new FakeAnalyzerService
+            {
+                Analyzers = [new AnalyzerMetadata("document-analyzer", modality: "document", supportedOperations: ["analyze"])]
+            },
+            analysis,
+            store);
+
+        var page = Render<Analyze>();
+        page.Find("#document-analyzer").Change("document-analyzer");
+        await SelectFileAsync(page, new TestBrowserFile("document.txt", [1], "text/plain"));
+
+        var submission = page.Find("form").SubmitAsync();
+        page.WaitForAssertion(() =>
+        {
+            Assert.Contains("Analyzing with document-analyzer.", page.Markup, StringComparison.Ordinal);
+            Assert.Contains("Analyzing document…", page.Find("#analyze-document").TextContent, StringComparison.Ordinal);
+            Assert.True(page.Find("fieldset").HasAttribute("disabled"));
+        });
+
+        analysisCompletion.SetResult(new AnalysisResult(
+            Guid.NewGuid(),
+            "document-analyzer",
+            0.80,
+            DateTimeOffset.UtcNow,
+            ImmutableArray<AnalysisContent>.Empty));
+        page.WaitForAssertion(() =>
+        {
+            Assert.Contains("Saving analysis results.", page.Markup, StringComparison.Ordinal);
+            Assert.Contains("Saving results…", page.Find("#analyze-document").TextContent, StringComparison.Ordinal);
+        });
+
+        saveCompletion.SetResult(new AnalysisStorageReference("opaque-test-reference"));
+        await submission;
+
+        Assert.Contains("Analysis results were saved.", page.Markup, StringComparison.Ordinal);
+        Assert.Contains("The analysis completed without content items.", page.Markup, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReportsAnalysisFailureWithoutSavingResults()
+    {
+        var analysis = new FakeDocumentAnalysisService
+        {
+            AnalysisException = new InvalidOperationException("analysis unavailable")
+        };
+        var store = new FakeAnalysisResultStore();
+        RegisterServices(
+            new FakeAnalyzerService
+            {
+                Analyzers = [new AnalyzerMetadata("document-analyzer", modality: "document", supportedOperations: ["analyze"])]
+            },
+            analysis,
+            store);
+
+        var page = Render<Analyze>();
+        page.Find("#document-analyzer").Change("document-analyzer");
+        await SelectFileAsync(page, new TestBrowserFile("document.txt", [1], "text/plain"));
+        await page.Find("form").SubmitAsync();
+
+        Assert.Contains("Could not analyze the document: analysis unavailable", page.Markup, StringComparison.Ordinal);
+        Assert.Equal(0, store.Calls);
+        Assert.Empty(page.FindAll("#retry-save-analysis"));
+    }
+
+    [Fact]
     public async Task RejectsOversizedEmptyUnsupportedAndMismatchedUploadsBeforeAnalysis()
     {
         var analysis = new FakeDocumentAnalysisService();
@@ -161,11 +259,18 @@ public sealed class AnalysisWorkflowTests : BunitContext
     private sealed class FakeAnalyzerService : IAnalyzerService
     {
         public ImmutableArray<AnalyzerMetadata> Analyzers { get; init; } = ImmutableArray<AnalyzerMetadata>.Empty;
+        public Exception? ListException { get; set; }
+        public TaskCompletionSource<ImmutableArray<AnalyzerMetadata>>? ListCompletion { get; init; }
 
         public Task<ImmutableArray<AnalyzerMetadata>> ListAsync(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(Analyzers);
+            if (ListException is not null)
+            {
+                return Task.FromException<ImmutableArray<AnalyzerMetadata>>(ListException);
+            }
+
+            return ListCompletion?.Task ?? Task.FromResult(Analyzers);
         }
 
         public Task<AnalyzerMetadata?> GetAsync(string analyzerId, CancellationToken cancellationToken = default) =>
@@ -191,6 +296,8 @@ public sealed class AnalysisWorkflowTests : BunitContext
         public string? ContentType { get; private set; }
         public double ConfidenceThreshold { get; private set; }
         public byte[]? DocumentBytes { get; private set; }
+        public TaskCompletionSource<AnalysisResult>? AnalysisCompletion { get; init; }
+        public Exception? AnalysisException { get; init; }
         public bool WaitForCancellation { get; init; }
         public bool CancellationObserved { get; private set; }
 
@@ -206,6 +313,11 @@ public sealed class AnalysisWorkflowTests : BunitContext
             await request.Content.CopyToAsync(buffer, cancellationToken);
             DocumentBytes = buffer.ToArray();
 
+            if (AnalysisException is not null)
+            {
+                throw AnalysisException;
+            }
+
             if (WaitForCancellation)
             {
                 using var registration = cancellationToken.Register(() =>
@@ -216,12 +328,12 @@ public sealed class AnalysisWorkflowTests : BunitContext
                 return await completion.Task;
             }
 
-            return new AnalysisResult(
-                Guid.NewGuid(),
-                request.AnalyzerId,
-                request.ConfidenceThreshold,
-                DateTimeOffset.UtcNow,
-                ImmutableArray<AnalysisContent>.Empty);
+            return await (AnalysisCompletion?.Task ?? Task.FromResult(new AnalysisResult(
+                    Guid.NewGuid(),
+                    request.AnalyzerId,
+                    request.ConfidenceThreshold,
+                    DateTimeOffset.UtcNow,
+                    ImmutableArray<AnalysisContent>.Empty)));
         }
     }
 
@@ -229,6 +341,7 @@ public sealed class AnalysisWorkflowTests : BunitContext
     {
         public int Calls { get; private set; }
         public Exception? SaveException { get; set; }
+        public TaskCompletionSource<AnalysisStorageReference>? SaveCompletion { get; init; }
         public List<AnalysisResult> Snapshots { get; } = [];
 
         public Task<AnalysisStorageReference> SaveAsync(
@@ -239,7 +352,7 @@ public sealed class AnalysisWorkflowTests : BunitContext
             Calls++;
             Snapshots.Add(result);
             return SaveException is null
-                ? Task.FromResult(new AnalysisStorageReference("opaque-test-reference"))
+                ? SaveCompletion?.Task ?? Task.FromResult(new AnalysisStorageReference("opaque-test-reference"))
                 : Task.FromException<AnalysisStorageReference>(SaveException);
         }
     }

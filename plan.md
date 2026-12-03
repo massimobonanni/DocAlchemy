@@ -308,7 +308,7 @@ All steps are initially `pending`; plan preparation does not count as implementa
 | 14 / `step-14-infra-web` | App Service configuration and scoped role assignments | 04, 12, 13 | Dependency graphs; identity and runtime configuration | done |
 | 15 / `step-15-azd` | AZD service wiring and model-default bootstrap | 14 | Deployment lifecycle; idempotent scripting | done |
 | 16 / `step-16-docs` | Complete English project and deployment documentation | 09, 11, 15 | Technical writing grounded in implemented code | done |
-| 17 / `step-17-local-checks` | Integrated local tests, browser checks, and packaging | 16 | Systematic verification and debugging | pending |
+| 17 / `step-17-local-checks` | Integrated local tests, browser checks, and packaging | 16 | Systematic verification and debugging | done |
 | 18 / `step-18-preflight` | Read-only Azure readiness report and deployment proposal | 17 | Azure availability, quota, and scope assessment | pending |
 | 19 / `step-19-deploy` | Explicitly approved provisioned and deployed environment | 18 | Controlled deployment and operational recovery | pending |
 | 20 / `step-20-live-checks` | Real-service acceptance evidence and demo handover | 19 | End-to-end validation and diagnosis | pending |
@@ -1210,4 +1210,34 @@ Checks not executed:
   - No application build, test suite, Bicep/AZD validation, browser check, Azure login/resource lookup, what-if, provisioning, bootstrap, deployment, or paid analysis was run. This step changed documentation only; local solution validation remains step 17 and cloud readiness remains pending.
 Open issues: None for the documentation completion gate. Target-region/model availability, quota, live operator permissions, and deployment readiness remain unverified.
 Handoff: Step 16 is complete. Step 17 may run local acceptance checks. The user must start the next step manually; no subsequent step, commit, push, or cloud operation was started.
+```
+
+### Step 17 / `step-17-local-checks`
+
+```text
+Step: 17 / step-17-local-checks
+Status: done
+Development model: not recorded
+Prerequisites checked: Step 16 is done; reviewed its handoff, sections 9-10, the C# instructions, solution/test projects, Web components, azure.yaml, Bicep outputs/settings, AZD package contract, and the documented Azure CLI path.
+Files changed: src/DocAlchemy.Web/Components/Pages/Analyze.razor, tests/DocAlchemy.Web.Tests/AnalysisWorkflowTests.cs, tests/DocAlchemy.Web.Tests/AzureClientCompositionTests.cs, plan.md.
+Contracts/decisions:
+  - Fixed a missing Blazor render at the transition into result persistence so the user sees the saving state while the save operation is pending.
+  - Added component coverage for Analyze-page analyzer loading/empty/failure states, analysis and saving progress, analysis failure, and successful completion. Added accepted confidence-threshold boundary coverage for 0, 0.80, and 1.
+  - Rechecked the existing boundary, recursive/typed JSON, malformed service result, operation cancellation/timeout/retry, identity/key selection, analyzer paging/protection, result serialization, markup encoding, and storage retry/no-resubmission tests.
+  - Local browser checks used only the loopback Web host and a closed loopback service endpoint; no Azure credentials or real service endpoints were used.
+Checks executed:
+  - .NET SDK 10.0.404 resolved the repository's 10.0.403 `latestPatch` pin. The test projects use VSTest with xUnit v2 and bUnit.
+  - `dotnet build .\DocAlchemy.slnx --configuration Release`: succeeded, 0 warnings and 0 errors.
+  - `dotnet test .\DocAlchemy.slnx --configuration Release --no-build`: 104 passed, 0 failed, 0 skipped across Core (13), Storage (7), Web (42), and ContentUnderstanding (42).
+  - `dotnet publish .\src\DocAlchemy.Web\DocAlchemy.Web.csproj --configuration Release --no-restore --output <temporary-directory>`: succeeded; verified `DocAlchemy.Web.dll` and removed the temporary output.
+  - Bicep CLI 0.49.2: `az bicep build --file .\infra\main.bicep --outfile <temporary-file>` and `az bicep lint --file .\infra\main.bicep` succeeded without diagnostics; temporary output removed.
+  - AZD 1.40.0: `azd package web --no-prompt --output-path <temporary-zip>` succeeded. The 57-entry ZIP contained the Web assembly and all three dependent project assemblies, and contained no bootstrap/credential files. The temporary package, AZD build directory, and AZD-created local environment were removed. `azd package` is labeled Beta.
+  - Verified `azure.yaml` discovers only `web` at `src/DocAlchemy.Web`, uses Bicep `infra/main`, and resolves `WEB_APP_NAME`; reconciled the app settings and outputs against the frontend/main modules, bootstrap inputs, and documented Azure CLI deployment path.
+  - Browser: local home and both application pages rendered; at a 390px viewport there was no horizontal overflow, page/palette tokens matched the supplied design, and keyboard activation of “Skip to main content” focused `#main-content`. Component tests cover result rendering, accessible confidence warnings, loading/empty/error states, analysis/saving progress, success, and failed-save retry.
+  - `git diff --check` passed. Reviewed local diagnostics; no credentials or real service data were emitted.
+Checks not executed:
+  - No Azure authentication, subscription/resource lookup, what-if, provisioning, bootstrap, deployment, Azure CLI provisioning path, or paid/live analysis was run.
+  - Region/model availability, quota, operator permissions, live identity/key integration, real storage, telemetry, and live analyzer/document acceptance remain deferred to the authorized later steps.
+Open issues: No blocker for the local step 17 gate. AZD packaging success is not deployment readiness; the package command is Beta and no Azure environment was accessed.
+Handoff: Step 17 is complete. Step 18 remains pending and must confirm the Azure target before any Azure access. Stop here; no subsequent step, commit, push, or cloud operation was started.
 ```

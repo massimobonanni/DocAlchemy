@@ -43,6 +43,23 @@ public class AzureClientCompositionTests
     }
 
     [Theory]
+    [InlineData("0", 0)]
+    [InlineData("0.80", 0.80)]
+    [InlineData("1", 1)]
+    public void AcceptsConfidenceThresholdBoundaryValues(string threshold, double expected)
+    {
+        using var provider = CreateProvider(
+            "ManagedIdentity",
+            "ManagedIdentity",
+            new Dictionary<string, string?>
+            {
+                ["Analysis:ConfidenceThreshold"] = threshold
+            });
+
+        Assert.Equal(expected, provider.GetRequiredService<IOptions<AnalysisOptions>>().Value.ConfidenceThreshold);
+    }
+
+    [Theory]
     [InlineData("NaN")]
     [InlineData("-0.01")]
     [InlineData("1.01")]
