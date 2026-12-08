@@ -309,7 +309,7 @@ All steps are initially `pending`; plan preparation does not count as implementa
 | 15 / `step-15-azd` | AZD service wiring and model-default bootstrap | 14 | Deployment lifecycle; idempotent scripting | done |
 | 16 / `step-16-docs` | Complete English project and deployment documentation | 09, 11, 15 | Technical writing grounded in implemented code | done |
 | 17 / `step-17-local-checks` | Integrated local tests, browser checks, and packaging | 16 | Systematic verification and debugging | done |
-| 18 / `step-18-preflight` | Read-only Azure readiness report and deployment proposal | 17 | Azure availability, quota, and scope assessment | pending |
+| 18 / `step-18-preflight` | Read-only Azure readiness report and deployment proposal | 17 | Azure availability, quota, and scope assessment | blocked |
 | 19 / `step-19-deploy` | Explicitly approved provisioned and deployed environment | 18 | Controlled deployment and operational recovery | pending |
 | 20 / `step-20-live-checks` | Real-service acceptance evidence and demo handover | 19 | End-to-end validation and diagnosis | pending |
 
@@ -1240,4 +1240,35 @@ Checks not executed:
   - Region/model availability, quota, operator permissions, live identity/key integration, real storage, telemetry, and live analyzer/document acceptance remain deferred to the authorized later steps.
 Open issues: No blocker for the local step 17 gate. AZD packaging success is not deployment readiness; the package command is Beta and no Azure environment was accessed.
 Handoff: Step 17 is complete. Step 18 remains pending and must confirm the Azure target before any Azure access. Stop here; no subsequent step, commit, push, or cloud operation was started.
+```
+
+### Step 18 / `step-18-preflight`
+
+```text
+Step: 18 / step-18-preflight
+Status: blocked
+Target confirmed: Tenant 5afdc82f-48ec-47e7-aeca-f21caa1537e1; subscription 2c64efa2-a67e-434f-b039-8a2fe69589bf (MSDN Ultimate); AZD environment AzureDev; primary and Foundry regions swedencentral; subscription-scope Bicep deployment.
+Files changed: plan.md.
+Checks executed:
+  - Azure CLI account context and subscription listing matched the confirmed tenant/subscription; subscription state is Enabled.
+  - Read-only provider registration checks reported Microsoft.Resources, Microsoft.Web, Microsoft.CognitiveServices, Microsoft.Storage, Microsoft.OperationalInsights, Microsoft.Insights, Microsoft.KeyVault, and Microsoft.Authorization as Registered. No provider registration was attempted.
+  - App Service B1 Linux plan is listed in Sweden Central. The Linux .NET 10 runtime is Active.
+  - The region-specific Cognitive Services catalog lists gpt-5.2 version 2025-12-11 and text-embedding-3-large version 1 as GenerallyAvailable in swedencentral, with GlobalStandard deployment SKUs. The regional usage response reports current usage 0 and limits 250 and 1000 respectively. Microsoft Learn's current Content Understanding service-limits page lists both models for GA API 2025-11-01.
+  - The subscription principal has Owner on the target subscription and User Access Administrator at the tenant root. The referenced Cognitive Services Content Understanding Owner, Storage Blob Data Contributor, and Cognitive Services User role definitions are present.
+  - Storage account and Key Vault name checks returned available=true. Foundry account and Web App name availability could not be established: the attempted read-only API requests returned errors. Do not treat the what-if as a global name-availability check.
+  - `az deployment sub what-if` for `infra/main.bicep`, using the confirmed target and default parameters, returned status Succeeded. It predicts 14 creates under resource group `rg-azuredev-xkvucfojjnka6`; it made no resource changes. The two managed-identity role assignments were `Unsupported` in what-if because their principal/resource IDs depend on the Web App identity, which does not exist until deployment. The optional bootstrap role assignment was absent because `bootstrapPrincipalId` was unset. The Key Vault secret value was masked in the what-if output.
+  - Azure MCP quota/model calls could not authenticate to the confirmed tenant; subsequent checks used the verified Azure CLI identity. No Azure auth context change succeeded.
+Checks not executed or incomplete:
+  - Global name availability for Foundry account `aifazuredevxkvucfojjnka6` and Web App `app-azuredev-xkvucfojjnka6` remains unverified.
+  - Subscription-specific non-model quotas for Storage and Cognitive Services could not be retrieved; the quota service returned permission/service-availability errors. App Service B1 region availability was confirmed, but a subscription-specific App Service quota was not returned.
+  - AZD CLI is not installed and `.azure/deployment-plan.md` / the `AzureDev` local AZD environment are absent. The direct ARM what-if succeeded, but AZD preflight/package execution was not performed.
+Open issues: Keep step 18 blocked until the Foundry and Web App name checks and any required non-model quota checks are resolved. Supply the intended bootstrap principal ID before step 19; without it, the Bicep template omits the `Cognitive Services User` assignment required by the bootstrap workflow. Re-run or review the role assignment preview after the Web App identity exists.
+Proposed step 19 scope (not authorized or executed):
+  - Subscription-scope deployment of `infra/main.bicep`, creating only `rg-azuredev-xkvucfojjnka6` in swedencentral.
+  - Create the S0 AIServices account `aifazuredevxkvucfojjnka6`; GlobalStandard deployments `gpt-52` (gpt-5.2 2025-12-11, capacity 1) and `text-embedding-3-large` (version 1, capacity 1).
+  - Create App Service B1 Linux plan `plan-azuredev-xkvucfojjnka6`, .NET 10 Web App `app-azuredev-xkvucfojjnka6`, Log Analytics workspace `log-azuredev-xkvucfojjnka6`, Application Insights `appi-azuredev-xkvucfojjnka6`, Standard_LRS storage account `stazuredevxkvucfojjnka6` with private `analysis-results` container, and RBAC-enabled Key Vault `kv-azuredevxkvucfojjnka6` with the Foundry API key secret.
+  - After identities exist, assign Content Understanding Owner to the Web App identity at the Foundry account and Storage Blob Data Contributor at the results container. If the bootstrap is to run as a separate principal, set `BOOTSTRAP_PRINCIPAL_ID` and assign Cognitive Services User at the Foundry account. Then run the approved deployment/bootstrap and publish the web service through AZD.
+  - Cost-bearing items include the B1 plan, model deployment/token consumption, Content Understanding analysis, storage capacity/transactions, Log Analytics ingestion, Application Insights ingestion, and Key Vault operations. No price estimate was produced.
+Rollback/cleanup considerations: Limit cleanup to resources created in the named resource group; preserve unrelated subscription resources. Key Vault soft delete and purge protection are enabled with 90-day retention, so deletion will not permit immediate purge.
+Handoff: Step 18 remains blocked; step 19 remains pending and requires separate explicit approval of the target, resource changes, costs, and unresolved checks. No provisioning, role grants, provider registration, bootstrap, deployment, or live analysis was run. Stop here.
 ```
