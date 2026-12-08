@@ -311,7 +311,7 @@ All steps are initially `pending`; plan preparation does not count as implementa
 | 17 / `step-17-local-checks` | Integrated local tests, browser checks, and packaging | 16 | Systematic verification and debugging | done |
 | 18 / `step-18-preflight` | Read-only Azure readiness report and deployment proposal | 17 | Azure availability, quota, and scope assessment | blocked |
 | 19 / `step-19-deploy` | Explicitly approved provisioned and deployed environment | 18 | Controlled deployment and operational recovery | blocked |
-| 20 / `step-20-live-checks` | Real-service acceptance evidence and demo handover | 19 | End-to-end validation and diagnosis | pending |
+| 20 / `step-20-live-checks` | Real-service acceptance evidence and demo handover | 19 | End-to-end validation and diagnosis | in_progress |
 
 Steps 05-08 can be undertaken in any order after 04; infrastructure can proceed independently after its prerequisites. This flexibility is for manually selecting the next task, not permission to run concurrent editors on shared files. Preserve common contracts and rerun impacted checks if a later step changes them.
 
