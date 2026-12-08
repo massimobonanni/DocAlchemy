@@ -310,7 +310,7 @@ All steps are initially `pending`; plan preparation does not count as implementa
 | 16 / `step-16-docs` | Complete English project and deployment documentation | 09, 11, 15 | Technical writing grounded in implemented code | done |
 | 17 / `step-17-local-checks` | Integrated local tests, browser checks, and packaging | 16 | Systematic verification and debugging | done |
 | 18 / `step-18-preflight` | Read-only Azure readiness report and deployment proposal | 17 | Azure availability, quota, and scope assessment | blocked |
-| 19 / `step-19-deploy` | Explicitly approved provisioned and deployed environment | 18 | Controlled deployment and operational recovery | pending |
+| 19 / `step-19-deploy` | Explicitly approved provisioned and deployed environment | 18 | Controlled deployment and operational recovery | blocked |
 | 20 / `step-20-live-checks` | Real-service acceptance evidence and demo handover | 19 | End-to-end validation and diagnosis | pending |
 
 Steps 05-08 can be undertaken in any order after 04; infrastructure can proceed independently after its prerequisites. This flexibility is for manually selecting the next task, not permission to run concurrent editors on shared files. Preserve common contracts and rerun impacted checks if a later step changes them.
@@ -1271,4 +1271,26 @@ Proposed step 19 scope (not authorized or executed):
   - Cost-bearing items include the B1 plan, model deployment/token consumption, Content Understanding analysis, storage capacity/transactions, Log Analytics ingestion, Application Insights ingestion, and Key Vault operations. No price estimate was produced.
 Rollback/cleanup considerations: Limit cleanup to resources created in the named resource group; preserve unrelated subscription resources. Key Vault soft delete and purge protection are enabled with 90-day retention, so deletion will not permit immediate purge.
 Handoff: Step 18 remains blocked; step 19 remains pending and requires separate explicit approval of the target, resource changes, costs, and unresolved checks. No provisioning, role grants, provider registration, bootstrap, deployment, or live analysis was run. Stop here.
+```
+
+### Step 19 / `step-19-deploy`
+
+```text
+Step: 19 / step-19-deploy
+Status: blocked
+Prerequisites checked: Step 18 completion record; AZD deployment prerequisites; user confirmation and authorization.
+Files changed: plan.md
+Checks executed:
+  - User reconfirmed the recorded target and exact proposed scope, and explicitly authorized that scope after blockers are resolved. The approval is conditional and does not waive readiness gates.
+  - Local prerequisite check: `.azure` exists, `.azure/deployment-plan.md` does not, and `azd` is unavailable.
+  - Step 18 remains blocked: Foundry and Web App global name availability and subscription-specific non-model quotas are unresolved.
+  - The bootstrap identity response ("exist") did not provide an object ID or confirm the required Cognitive Services User role assignment; the intended principal is unverified.
+  - The deployment validation prerequisite has not run. No deployment validation, cloud read, or cloud-changing command was executed in this step.
+Actual results:
+  - No resources provisioned; no role assignments made; no defaults bootstrap; no Web deployment; no readiness verification; no functional smoke tests.
+Blockers:
+  - Step 18 must be completed and unblocked before this dependent step can proceed.
+  - Install/configure AZD and complete the required prepare/validate workflow, including a `.azure/deployment-plan.md` with validated status and proof.
+  - Identify the bootstrap principal by object ID or verify the required role assignment for the intended identity.
+Handoff: Step 19 remains blocked. Conditional authorization is recorded but not exercised. Resume only after blockers are resolved and the deployment scope remains unchanged; obtain renewed approval for any scope expansion. Stop here.
 ```
