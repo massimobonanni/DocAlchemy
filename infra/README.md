@@ -17,7 +17,7 @@ resource or live access has been validated.
 | --- | --- |
 | `environmentName` | Required AZD environment name, 1-64 characters; also used in the `azd-env-name` tag. |
 | `location` | Required Azure region for the resource group, monitoring, storage, and Key Vault. |
-| `foundryLocation` | Optional Foundry region; defaults to `location`. Override it with an authorized deployment parameter when the approved environment uses a different Foundry region. |
+| `foundryLocation` | Foundry region. It must be one of the [Content Understanding regions](https://learn.microsoft.com/azure/ai-services/content-understanding/language-region-support) (enforced with `@allowed`); in other regions, such as `italynorth`, the `/contentunderstanding/*` data-plane API returns HTTP 404. AZD maps it from `AZURE_FOUNDRY_LOCATION`, default `swedencentral`. A direct Bicep deployment without this parameter uses `location`. |
 | `resultsContainerName` | Blob container name, 3-63 characters; default `analysis-results`. Use lowercase letters, digits and single hyphens, beginning and ending with a letter or digit. |
 | `foundrySkuName` | Foundry account SKU; defaults to `S0`. |
 | `completionDeploymentName`, `completionModelVersion`, `completionDeploymentSkuName`, `completionDeploymentCapacity` | GPT-5.2 deployment; defaults to `gpt-52`, `2025-12-11`, `GlobalStandard`, and `1`. |
@@ -34,8 +34,14 @@ application's startup options validation enforces that the value is finite and
 within `[0, 1]`.
 
 `main.parameters.json` maps `AZURE_ENV_NAME` and `AZURE_LOCATION` to the
-required parameters and optional `BOOTSTRAP_PRINCIPAL_ID` (default empty) to
-`bootstrapPrincipalId`. The container uses its Bicep default; the parameter can
+required parameters, optional `AZURE_FOUNDRY_LOCATION` (default
+`swedencentral`) to `foundryLocation`, and optional `BOOTSTRAP_PRINCIPAL_ID`
+(default empty) to `bootstrapPrincipalId`. Select a different supported
+Foundry region with `azd env set AZURE_FOUNDRY_LOCATION <region> -e <environment>`.
+The Foundry account name does not include the region and an account's
+location cannot be changed. To move an existing account, delete and purge it
+first; this also deletes its model deployments and Content Understanding
+defaults. The container uses its Bicep default; the parameter can
 be overridden by an ARM deployment parameter when the deployment is
 authorized. The Bicep length decorators do not check the full container naming
 rules; Azure rejects an invalid name.
@@ -89,11 +95,19 @@ local key authentication enabled, a custom subdomain, and two pinned OpenAI
 format deployments: GPT-5.2 version `2025-12-11` and
 `text-embedding-3-large` version `1`. Deployment names, model versions, SKU
 names, capacities, the account SKU, and the Foundry region are Bicep parameters.
+The embedding deployment waits for GPT-5.2 to finish to avoid concurrent
+updates to the same Foundry account (`RequestConflict`).
 The defaults bootstrap maps the model/alias contract from step 01
 to the emitted deployment names. Model support in Content Understanding is not
 proof that a specific deployment is available in the selected region.
 
-The Key Vault module enables Azure RBAC, soft delete, and purge protection. It
+The Key Vault module enables Azure RBAC and soft delete (90-day retention).
+`enablePurgeProtection` is intentionally omitted: new vaults are created
+without purge protection so that `azd down --purge` can permanently delete the
+vault and reuse its deterministic name. Enabling purge protection is
+irreversible and ARM rejects `false` for a vault that already has it, so an
+existing protected vault keeps it and cannot be purged before its retention
+period ends. It
 retrieves Foundry key 1 through the account `listKeys()` function and writes it
 directly as the `ContentUnderstandingApiKey` secret. The key is not passed
 through a Bicep parameter or output. The module outputs only nonsecret vault
@@ -173,7 +187,7 @@ nonsecret deployment metadata for step 15. The app URL is HTTPS.
 | `STORAGE_BLOB_SERVICE_ENDPOINT` | `Storage__BlobServiceEndpoint`. |
 | `STORAGE_RESULTS_CONTAINER_ID` | Container-scoped role assignment. |
 | `STORAGE_RESULTS_CONTAINER_NAME` | `Storage__ContainerName`. |
-| `CONTENT_UNDERSTANDING_ENDPOINT` | `ContentUnderstanding__Endpoint`; GA API version remains `2025-11-01`. |
+| `CONTENT_UNDERSTANDING_ENDPOINT` | `ContentUnderstanding__Endpoint`; resource URL uses `https://<account-name>.services.ai.azure.com/`; GA API version remains `2025-11-01`. |
 | `CONTENT_UNDERSTANDING_ACCOUNT_ID`, `CONTENT_UNDERSTANDING_ACCOUNT_NAME` | Foundry identity and account scope for step 14 role assignment. |
 | `COMPLETION_MODEL_NAME`, `COMPLETION_MODEL_VERSION`, `COMPLETION_DEPLOYMENT_NAME`, `COMPLETION_DEPLOYMENT_CAPACITY` | Step 15 defaults bootstrap inputs; model name is distinct from deployment name. |
 | `EMBEDDING_MODEL_NAME`, `EMBEDDING_MODEL_VERSION`, `EMBEDDING_DEPLOYMENT_NAME`, `EMBEDDING_DEPLOYMENT_CAPACITY` | Step 15 defaults bootstrap inputs. |
@@ -207,6 +221,42 @@ Packaging publishes the Web project; it does not run the `postprovision`
 hook, provision resources, deploy code, or establish live readiness.
 
 ## Shared AZD / Azure CLI bootstrap
+
+### Purpose and lifecycle
+
+Bicep creates the Foundry account and the two model deployments, but this
+template does not configure Content Understanding's resource-level model
+defaults. Those defaults associate model names and prebuilt-analyzer aliases
+with deployment names so analyze requests can use them without supplying
+`modelDeployments` on every request.
+
+The root [`azure.yaml`](../azure.yaml) registers
+[`configure-content-understanding.ps1`](../scripts/azd/configure-content-understanding.ps1)
+as a noninteractive `postprovision` hook. After `azd provision` completes,
+including during `azd up`, the hook uses the Bicep outputs to verify the
+account and deployments, read the current defaults, update the managed
+mappings through the Content Understanding data-plane API when needed, and
+verify the result. It does not create the model deployments. With
+`continueOnError: false`, a hook failure stops `azd up` before the web app
+deployment; successful infrastructure provisioning alone does not mean the
+bootstrap or app deployment succeeded.
+
+The PowerShell script is this project's automation choice, not a requirement
+of Content Understanding. Defaults can also be configured in Content
+Understanding Studio or via its REST API; alternatively, callers can supply
+model deployments in each analyze request. If configuring defaults manually,
+retain or change the hook deliberately: while enabled, it verifies and
+reconciles this project's mappings on subsequent provisioning.
+
+Microsoft documentation:
+
+- [Azure Developer CLI command and event hooks](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/azd-extensibility)
+- [AZD environment variables and infrastructure outputs](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/manage-environment-variables)
+- [Content Understanding model deployments and defaults](https://learn.microsoft.com/en-us/azure/ai-services/content-understanding/concepts/models-deployments)
+- [Content Understanding get defaults REST API](https://learn.microsoft.com/en-us/rest/api/contentunderstanding/content-analyzers/get-defaults?view=rest-contentunderstanding-2025-11-01)
+- [Content Understanding update defaults REST API](https://learn.microsoft.com/en-us/rest/api/contentunderstanding/content-analyzers/update-defaults?view=rest-contentunderstanding-2025-11-01)
+
+### Prerequisites and authentication
 
 Prerequisites: PowerShell Core 7.4+ (`pwsh`), .NET 10 SDK, package restore
 access, and the chosen operator CLI installed and authenticated. The same
@@ -250,13 +300,23 @@ It manages these five mappings:
 | `text-embedding-3-large` | `EMBEDDING_DEPLOYMENT_NAME` |
 | `prebuilt-analyzer-embedding` | `EMBEDDING_DEPLOYMENT_NAME` |
 
-It GETs the GA defaults API, skips mutation when all managed mappings match,
-otherwise PATCHes **only changed keys** using `application/merge-patch+json`,
-preserving unrelated mappings, then GETs again to verify every managed key.
-Existing conflicting managed mappings are intentionally reconciled. HTTP 403
-is retried at most six attempts, ten seconds apart, for role propagation;
-each HTTP request and token acquisition has a 60-second timeout. Other
-errors fail immediately. A PATCH/verification failure explicitly reports
+The first GET of the GA defaults API can return HTTP 400 with
+`error.code = InvalidRequest` and `error.innererror.code = DefaultsNotSet`
+when no defaults have been configured. Only this response on that initial
+GET triggers initialization of all five mappings. Otherwise, a successful
+read skips the write if all managed mappings match, or PATCHes **only
+changed keys**. Both paths that write use `application/merge-patch+json`
+to preserve unrelated mappings and require a successful GET to verify every
+managed key. An unset response during verification is a failure.
+
+Errors identify the failing operation and include Azure error codes when
+available, without logging response bodies or credentials. HTTP 403
+is retried at most six attempts, ten seconds apart, for role propagation.
+A GET that receives no response (reported as HTTP 0, for example while DNS
+for a just-created `*.services.ai.azure.com` endpoint is not yet resolvable)
+is retried with the same bounds; a PATCH without a response is never
+repeated. Each HTTP request and token acquisition has a 60-second timeout.
+Other errors fail immediately. A PATCH/verification failure explicitly reports
 possible partial changes and **NOT ready**; rerunning reconciles rather than
 blindly assuming success. Do not run concurrent defaults writers.
 
@@ -359,7 +419,25 @@ The Web App has no built-in authentication or authorization. If reachable, anony
 
 ### Scoped cleanup
 
-Cleanup is destructive and must be explicitly authorized for the exact demo environment. First confirm the environment name, subscription, and the exact `AZURE_RESOURCE_GROUP_NAME` output; inspect that group and its contents, verify ownership, and export any result data that must be retained. Do not target a subscription, shared resource group, or resources outside this deployment.
+Cleanup is destructive and must be explicitly authorized for the exact demo environment.
+
+With AZD, delete the environment's resources and permanently purge
+soft-deleted Key Vault and Foundry (Cognitive Services) accounts:
+
+```powershell
+azd down -e <environment> --purge
+```
+
+Without `--purge`, the vault and Foundry account remain soft-deleted for the
+retention period. Their deterministic names then block the next `azd up` until
+they are recovered or purged. `azd down` has no `azure.yaml` setting for
+purging, so pass the flag each time; add `--force` to skip the confirmation
+prompt. Purge is irreversible: secrets and model deployments cannot be
+recovered. See
+[azd down](https://learn.microsoft.com/azure/developer/azure-developer-cli/reference#azd-down)
+and [Key Vault soft delete](https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview).
+
+For Azure CLI cleanup, first confirm the environment name, subscription, and the exact `AZURE_RESOURCE_GROUP_NAME` output; inspect that group and its contents, verify ownership, and export any result data that must be retained. Do not target a subscription, shared resource group, or resources outside this deployment.
 
 After approval, delete only the resource group created by this Bicep deployment:
 
@@ -371,4 +449,4 @@ az group delete --name <exact-AZURE_RESOURCE_GROUP_NAME> --yes
 az group exists --name <exact-AZURE_RESOURCE_GROUP_NAME>
 ```
 
-Verify the final `az group exists` result is `false`; do not infer deletion solely from command submission. Deleting the group removes its App Service, model deployments, storage and results, monitoring, and Key Vault resources. The Key Vault has soft-delete and purge-protection settings, so a deleted vault/secret may remain recoverable; do not disable safeguards or purge outside the approved retention policy. No cleanup command has been run.
+Verify the final `az group exists` result is `false`; do not infer deletion solely from command submission. Deleting the group removes its App Service, model deployments, storage and results, monitoring, and Key Vault resources. Deleting the group leaves the Key Vault and Foundry account soft-deleted; purge them with `az keyvault purge --name <vault-name> --location <location>` and `az cognitiveservices account purge --name <account-name> --resource-group <group> --location <foundry-location>` when permanent deletion is approved.

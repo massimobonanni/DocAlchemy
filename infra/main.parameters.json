@@ -8,6 +8,9 @@
     "location": {
       "value": "${AZURE_LOCATION}"
     },
+    "foundryLocation": {
+      "value": "${AZURE_FOUNDRY_LOCATION=swedencentral}"
+    },
     "bootstrapPrincipalId": {
       "value": "${BOOTSTRAP_PRINCIPAL_ID=}"
     }

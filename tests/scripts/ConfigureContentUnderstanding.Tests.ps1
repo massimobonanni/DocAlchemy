@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../scripts/azd/configure-content-understanding.ps1') `
     -AccountId '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test/providers/Microsoft.CognitiveServices/accounts/test' `
-    -Endpoint 'https://test.cognitiveservices.azure.com/' `
+    -Endpoint 'https://test.services.ai.azure.com/' `
     -CompletionDeploymentName 'completion' -CompletionModelVersion '2025-12-11' `
     -EmbeddingDeploymentName 'embedding' -EmbeddingModelVersion '1' -RetryDelaySeconds 0 -MaxAttempts 3
 
@@ -19,14 +19,19 @@ function Invoke-RestMethod {
     if ($Method -eq $script:NetworkFailureMethod) {
         throw [System.IO.IOException]::new('Mock lost response.')
     }
-    if ($Method -eq $script:HttpFailureMethod) {
-        $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::InternalServerError)
-        throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('Mock service failure', $response)
+    if ($Method -eq 'GET' -and $Uri -like '*/contentunderstanding/*' -and $script:NetworkFailuresRemaining -gt 0) {
+        $script:NetworkFailuresRemaining--
+        throw [System.Net.Http.HttpRequestException]::new('Mock DNS failure.')
     }
-    if ($script:FailuresRemaining -gt 0) {
+    if ($script:FailuresRemaining -gt 0 -and "$Method $Uri" -like $script:FailureTarget) {
         $script:FailuresRemaining--
         $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode] $script:FailureStatus)
-        throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('Mock HTTP failure', $response)
+        $exception = [Microsoft.PowerShell.Commands.HttpResponseException]::new('Mock HTTP failure', $response)
+        $failure = [System.Management.Automation.ErrorRecord]::new($exception, 'WebCmdletWebResponseException', 'InvalidOperation', $null)
+        if ($script:FailureDetails) {
+            $failure.ErrorDetails = [System.Management.Automation.ErrorDetails]::new($script:FailureDetails)
+        }
+        throw $failure
     }
     if ($Uri -like '*deployments/*') {
         $isCompletion = $Uri -like '*deployments/completion?*'
@@ -43,7 +48,7 @@ function Invoke-RestMethod {
         }
     }
     if ($Uri -like 'https://management.azure.com/*') {
-        return @{ kind = 'AIServices'; properties = @{ provisioningState = 'Succeeded'; endpoint = $script:AccountEndpoint } }
+        return @{ name = 'test'; kind = 'AIServices'; properties = @{ provisioningState = 'Succeeded'; endpoint = 'https://test.cognitiveservices.azure.com/' } }
     }
     if ($Method -eq 'PATCH') {
         $patch = $Body | ConvertFrom-Json -AsHashtable
@@ -60,22 +65,57 @@ function Reset-Mocks {
     $script:Defaults = @{ unrelated = 'keep-me' }
     $script:DeploymentState = 'Succeeded'
     $script:CompletionVersion = '2025-12-11'
-    $script:AccountEndpoint = 'https://test.cognitiveservices.azure.com/'
     $script:FailuresRemaining = 0
-    $script:FailureStatus = 403
     $script:IgnorePatch = $false
     $script:NetworkFailureMethod = ''
-    $script:HttpFailureMethod = ''
+    $script:NetworkFailuresRemaining = 0
+}
+
+function Set-HttpFailure([int] $Status, [string] $Target = '*', [string] $Details = '', [int] $Count = 1) {
+    $script:FailureStatus = $Status
+    $script:FailureTarget = $Target
+    $script:FailureDetails = $Details
+    $script:FailuresRemaining = $Count
 }
 
 function Assert-Fails([string] $Pattern) {
     try { Invoke-ContentUnderstandingBootstrap }
     catch {
+        Assert-True ($_.Exception.Message -notmatch 'mock-token|private-detail') 'Sensitive error details were exposed.'
         Assert-True ($_.Exception.Message -like $Pattern) "Unexpected failure: $($_.Exception.Message)"
         return
     }
     throw 'Expected bootstrap to fail.'
 }
+
+$getDefaults = 'GET */contentunderstanding/defaults*'
+$unset = '{"error":{"code":"InvalidRequest","message":"private-detail","innererror":{"code":"DefaultsNotSet"}}}'
+Reset-Mocks
+Set-HttpFailure 400 $getDefaults $unset
+Invoke-ContentUnderstandingBootstrap
+$writes = @($script:Requests | Where-Object Method -eq PATCH)
+Assert-True ($writes.Count -eq 1 -and ($writes[0].Body | ConvertFrom-Json -AsHashtable).modelDeployments.Count -eq 5) 'Unset defaults must initialize all five mappings once.'
+Assert-True ($script:Requests.Count -eq 6 -and $script:Requests[-1].Method -eq 'GET') 'Initialization must verify without retrying the 400.'
+
+Reset-Mocks
+Set-HttpFailure 400 $getDefaults $unset -Count 2
+Assert-Fails '*partial changes may exist*NOT ready*HTTP 400*InvalidRequest/DefaultsNotSet*'
+Assert-True (@($script:Requests | Where-Object Method -eq PATCH).Count -eq 1) 'Unset defaults after PATCH must fail verification.'
+
+Reset-Mocks
+Set-HttpFailure 400 $getDefaults '{"error":{"code":"InvalidRequest","message":"DefaultsNotSet private-detail","innererror":{"code":"InvalidApiVersion"}}}'
+Assert-Fails '*Content Understanding defaults*HTTP 400, attempt 1 of 3*InvalidRequest/InvalidApiVersion*'
+Assert-True ($script:Requests.Count -eq 4) 'Another 400 must not retry or PATCH.'
+
+Reset-Mocks
+Set-HttpFailure 400 'GET https://management.azure.com/*' $unset
+Assert-Fails '*ARM account*HTTP 400*InvalidRequest/DefaultsNotSet*'
+Assert-True ($script:Requests.Count -eq 1) 'An ARM failure must not initialize defaults.'
+
+Reset-Mocks
+Set-HttpFailure 400 $getDefaults '<html>private-detail</html>'
+Assert-Fails '*Content Understanding defaults*HTTP 400*'
+Assert-True ($script:Requests.Count -eq 4) 'A non-JSON failure must not cause a PATCH.'
 
 Reset-Mocks
 Invoke-ContentUnderstandingBootstrap
@@ -102,28 +142,36 @@ Reset-Mocks
 $script:CompletionVersion = 'wrong'
 Assert-Fails '*model/version/capacity*'
 Reset-Mocks
-$script:AccountEndpoint = 'https://other.cognitiveservices.azure.com/'
+$Endpoint = 'https://other.services.ai.azure.com/'
 Assert-Fails '*endpoint does not match*'
+$Endpoint = 'https://test.services.ai.azure.com/'
 
 Reset-Mocks
-$script:FailuresRemaining = 2
+Set-HttpFailure 403 -Count 2
 Invoke-ContentUnderstandingBootstrap
 Assert-True ($script:Requests.Count -eq 8) '403 propagation should retry twice.'
 Reset-Mocks
-$script:FailuresRemaining = 10
+Set-HttpFailure 403 -Count 10
 Assert-Fails '*HTTP 403, attempt 3 of 3*'
 Assert-True ($script:Requests.Count -eq 3) '403 retries must be bounded.'
 Reset-Mocks
-$script:FailuresRemaining = 10
-$script:FailureStatus = 401
+Set-HttpFailure 401 -Count 10
 Assert-Fails '*HTTP 401, attempt 1 of 3*'
 Assert-True ($script:Requests.Count -eq 1) '401 should not be retried.'
+Reset-Mocks
+$script:NetworkFailuresRemaining = 2
+Invoke-ContentUnderstandingBootstrap
+Assert-True ($script:Requests.Count -eq 8) 'Data-plane GET without response should be retried.'
+Reset-Mocks
+$script:NetworkFailuresRemaining = 10
+Assert-Fails '*HTTP 0, attempt 3 of 3*'
+Assert-True (@($script:Requests | Where-Object Method -eq PATCH).Count -eq 0) 'Unreachable endpoint must not PATCH.'
 
 Reset-Mocks
 $script:IgnorePatch = $true
 Assert-Fails '*partial changes may exist*NOT ready*'
 Reset-Mocks
-$script:HttpFailureMethod = 'PATCH'
+Set-HttpFailure 500 'PATCH *'
 Assert-Fails '*partial changes may exist*HTTP 500, attempt 1 of 3*'
 Assert-True (@($script:Requests | Where-Object Method -eq PATCH).Count -eq 1) 'Service failure must not blindly repeat PATCH.'
 Reset-Mocks

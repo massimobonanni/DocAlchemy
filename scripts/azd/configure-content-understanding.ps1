@@ -35,7 +35,27 @@ function Get-BootstrapToken([string] $Scope) {
     return $token
 }
 
-function Invoke-BootstrapRequest([string] $Method, [string] $Uri, [string] $Scope, [string] $Body = '') {
+function Get-AzureErrorCodes([string] $Details) {
+    if ([string]::IsNullOrWhiteSpace($Details)) { return }
+    try {
+        $payload = ConvertFrom-Json -InputObject $Details -AsHashtable -NoEnumerate
+    }
+    catch [ArgumentException] {
+        # A non-JSON response still fails with the original HTTP status.
+        return
+    }
+    if ($payload -isnot [Collections.IDictionary]) { return }
+
+    # Only expose short error identifiers, never the service message or raw response.
+    $node = $payload['error']
+    while ($node -is [Collections.IDictionary] -and $node['code'] -is [string] -and
+        $node['code'] -cmatch '\A[A-Za-z][A-Za-z0-9]{0,63}\z') {
+        $node['code']
+        $node = $node['innererror']
+    }
+}
+
+function Invoke-BootstrapRequest([string] $Method, [string] $Uri, [string] $Scope, [string] $Target, [string] $Body = '') {
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         $token = Get-BootstrapToken $Scope
         $request = @{
@@ -53,17 +73,25 @@ function Invoke-BootstrapRequest([string] $Method, [string] $Uri, [string] $Scop
             return Invoke-RestMethod @request
         }
         catch {
-            $responseProperty = $_.Exception.PSObject.Properties['Response']
-            $status = if ($null -ne $responseProperty -and $null -ne $responseProperty.Value) {
-                [int] $responseProperty.Value.StatusCode
-            } else { 0 }
+            $statusCode = $_.Exception.PSObject.Properties['Response']?.Value?.StatusCode
+            $status = [int] $statusCode
             if ($status -eq 403 -and $attempt -lt $MaxAttempts) {
                 Write-Warning "Authorization pending; retry $attempt of $MaxAttempts after $RetryDelaySeconds seconds."
                 Start-Sleep -Seconds $RetryDelaySeconds
                 continue
             }
-            # Never print a response body, request headers, or a token.
-            throw "Bootstrap $Method request failed (HTTP $status, attempt $attempt of $MaxAttempts). Check operator roles and resource readiness."
+            # HTTP 0 = no response (e.g. DNS of a just-created endpoint not yet resolvable). Only idempotent GETs are retried.
+            if ($status -eq 0 -and $Method -eq 'GET' -and $attempt -lt $MaxAttempts) {
+                Write-Warning "No response ($($_.Exception.GetType().Name)); retry $attempt of $MaxAttempts after $RetryDelaySeconds seconds."
+                Start-Sleep -Seconds $RetryDelaySeconds
+                continue
+            }
+            $azureCode = (Get-AzureErrorCodes $_.ErrorDetails?.Message) -join '/'
+            $message = "Bootstrap $Method request failed for $Target (HTTP $status, attempt $attempt of $MaxAttempts)."
+            if ($azureCode) { $message += " Azure error: $azureCode." }
+            $failure = [System.Net.Http.HttpRequestException]::new($message, $null, $statusCode)
+            $failure.Data['AzureCode'] = $azureCode
+            throw $failure
         }
     }
 }
@@ -81,17 +109,19 @@ function Invoke-ContentUnderstandingBootstrap {
     if (-not [uri]::TryCreate($Endpoint, [UriKind]::Absolute, [ref] $endpointUri) -or
         $endpointUri.Scheme -ne 'https' -or $endpointUri.UserInfo -or $endpointUri.Query -or $endpointUri.Fragment -or
         $endpointUri.AbsolutePath -ne '/' -or
-        $endpointUri.Host -notmatch '^[a-zA-Z0-9-]+\.(services\.ai\.azure\.com|cognitiveservices\.azure\.com)$') {
-        throw 'Endpoint must be an HTTPS public-Azure Foundry account endpoint without a path, query or credentials.'
+        $endpointUri.Host -notmatch '^[a-zA-Z0-9-]+\.services\.ai\.azure\.com$') {
+        throw 'Endpoint must be the HTTPS public-Azure Foundry resource endpoint (*.services.ai.azure.com) without a path, query or credentials.'
     }
     if ($CompletionDeploymentName -ceq $EmbeddingDeploymentName) {
         throw 'Completion and embedding deployments must be distinct.'
     }
     $armScope = 'https://management.azure.com/.default'
     $dataScope = 'https://cognitiveservices.azure.com/.default'
-    $account = Invoke-BootstrapRequest GET "https://management.azure.com${AccountId}?api-version=2025-06-01" $armScope
+    $account = Invoke-BootstrapRequest GET "https://management.azure.com${AccountId}?api-version=2025-06-01" $armScope 'ARM account'
+    $expectedEndpoint = "https://$($account.name).services.ai.azure.com/"
+    $providedEndpoint = "$($Endpoint.TrimEnd('/'))/"
     if ($account.kind -cne 'AIServices' -or $account.properties.provisioningState -cne 'Succeeded' -or
-        $account.properties.endpoint.TrimEnd('/') -ine $Endpoint.TrimEnd('/')) {
+        $expectedEndpoint -ine $providedEndpoint) {
         throw 'Foundry account is not ready or its endpoint does not match; defaults were not changed.'
     }
     $deployments = @(
@@ -100,7 +130,7 @@ function Invoke-ContentUnderstandingBootstrap {
     )
     foreach ($expected in $deployments) {
         $name = [uri]::EscapeDataString($expected.Name)
-        $deployment = Invoke-BootstrapRequest GET "https://management.azure.com${AccountId}/deployments/${name}?api-version=2025-06-01" $armScope
+        $deployment = Invoke-BootstrapRequest GET "https://management.azure.com${AccountId}/deployments/${name}?api-version=2025-06-01" $armScope "ARM $($expected.Model) deployment"
         if ($deployment.properties.provisioningState -cne 'Succeeded' -or
             $deployment.properties.model.format -cne 'OpenAI' -or
             $deployment.properties.model.name -cne $expected.Model -or
@@ -116,13 +146,23 @@ function Invoke-ContentUnderstandingBootstrap {
         'prebuilt-analyzer-completion-mini' = $CompletionDeploymentName
         'prebuilt-analyzer-embedding' = $EmbeddingDeploymentName
     }
-    $current = Invoke-BootstrapRequest GET $uri $dataScope
     $changes = @{}
-    foreach ($key in $desired.Keys) {
-        $property = $current.modelDeployments.PSObject.Properties[$key]
-        if ($null -eq $property -or $property.Value -cne $desired[$key]) {
-            $changes[$key] = $desired[$key]
+    try {
+        $current = Invoke-BootstrapRequest GET $uri $dataScope 'Content Understanding defaults'
+        foreach ($key in $desired.Keys) {
+            $property = $current.modelDeployments.PSObject.Properties[$key]
+            if ($null -eq $property -or $property.Value -cne $desired[$key]) {
+                $changes[$key] = $desired[$key]
+            }
         }
+    }
+    catch [System.Net.Http.HttpRequestException] {
+        if ($_.Exception.StatusCode -ne [System.Net.HttpStatusCode]::BadRequest -or
+            $_.Exception.Data['AzureCode'] -cne 'InvalidRequest/DefaultsNotSet') {
+            throw
+        }
+        Write-Host 'Content Understanding reported DefaultsNotSet; initializing model defaults.'
+        $changes = $desired
     }
     if ($changes.Count -eq 0) {
         Write-Host 'Content Understanding defaults already configured; no mutation.'
@@ -130,8 +170,8 @@ function Invoke-ContentUnderstandingBootstrap {
     }
     try {
         $body = @{ modelDeployments = $changes } | ConvertTo-Json -Depth 5 -Compress
-        $null = Invoke-BootstrapRequest PATCH $uri $dataScope $body
-        $verified = Invoke-BootstrapRequest GET $uri $dataScope
+        $null = Invoke-BootstrapRequest PATCH $uri $dataScope 'Content Understanding defaults' -Body $body
+        $verified = Invoke-BootstrapRequest GET $uri $dataScope 'Content Understanding defaults verification'
         foreach ($key in $desired.Keys) {
             $property = $verified.modelDeployments.PSObject.Properties[$key]
             if ($null -eq $property -or $property.Value -cne $desired[$key]) {

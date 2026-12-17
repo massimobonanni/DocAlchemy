@@ -77,6 +77,10 @@ resource completionDeployment 'Microsoft.CognitiveServices/accounts/deployments@
 resource embeddingDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01' = {
   parent: foundryAccount
   name: embeddingDeploymentName
+  // Concurrent model deployments can conflict on the shared Foundry account.
+  dependsOn: [
+    completionDeployment
+  ]
   sku: {
     name: embeddingDeploymentSkuName
     capacity: embeddingDeploymentCapacity
@@ -93,7 +97,7 @@ resource embeddingDeployment 'Microsoft.CognitiveServices/accounts/deployments@2
 
 output accountId string = foundryAccount.id
 output accountName string = foundryAccount.name
-output endpoint string = foundryAccount.properties.endpoint
+output endpoint string = 'https://${foundryAccount.name}.services.ai.azure.com/'
 output completionModelName string = 'gpt-5.2'
 output completionModelVersion string = completionModelVersion
 output completionDeploymentName string = completionDeployment.name

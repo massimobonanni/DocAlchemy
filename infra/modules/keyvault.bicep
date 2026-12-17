@@ -31,7 +31,8 @@ resource vault 'Microsoft.KeyVault/vaults@2025-05-01' = {
     enableRbacAuthorization: true
     enableSoftDelete: true
     softDeleteRetentionInDays: 90
-    enablePurgeProtection: true
+    // Omitted on purpose: new vaults get purge protection disabled so `azd down --purge` works,
+    // while vaults that already enabled it (irreversible) still deploy; setting false is rejected.
     publicNetworkAccess: 'Enabled'
   }
 }

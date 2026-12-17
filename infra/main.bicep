@@ -9,8 +9,25 @@ param environmentName string
 @minLength(1)
 param location string
 
-@description('Azure region for the Foundry account. Defaults to the primary region.')
-@minLength(1)
+// Content Understanding is only available in these regions; elsewhere its data-plane API returns 404.
+// https://learn.microsoft.com/azure/ai-services/content-understanding/language-region-support
+@description('Azure region for the Foundry account. Must be a Content Understanding region.')
+@allowed([
+  'australiaeast'
+  'canadacentral'
+  'eastus'
+  'eastus2'
+  'japaneast'
+  'northeurope'
+  'southcentralus'
+  'southeastasia'
+  'swedencentral'
+  'uksouth'
+  'westeurope'
+  'westus'
+  'westus2'
+  'westus3'
+])
 param foundryLocation string = location
 
 @description('Private Blob container for normalized analysis results.')
@@ -97,8 +114,10 @@ var tags = {
   project: 'DocAlchemy'
 }
 
+var resourceGroupName='${abbreviations.resourcesResourceGroups}${environmentName}'
+
 resource resourceGroup 'Microsoft.Resources/resourceGroups@2024-03-01' = {
-  name: '${abbreviations.resourcesResourceGroups}${namePart}-${uniquenessToken}'
+  name: resourceGroupName
   location: location
   tags: tags
 }
